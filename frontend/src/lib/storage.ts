@@ -1,6 +1,7 @@
 import type { EntryFilters, MarketFilterSource } from './entryFilterTypes'
 import type { BacktestPriceBasis } from './api'
 import type { DailyMarkerStyle } from './chart-types'
+import type { ChanEnabled } from './chan'
 
 /**
  * 集中管理所有 localStorage 持久化。
@@ -205,6 +206,9 @@ export const storage = {
 
   /** 数据页画像卡片显隐 (卡片key → 是否显示) */
   dataCardVisible: kv<Record<string, boolean>>('data-card-visible'),
+  /** 个股分析图缠论叠加层四路开关 (笔/线段/中枢/买卖点, 默认全开; stockmind#86) */
+  chanOverlay:          kv<ChanEnabled>('stock-chan-overlay'),
+
   /** 数据页画像卡片顺序 (卡片key 数组, 长度=卡片总数) */
-  dataCardOrder: kv<string[]>('data-card-order'),
+  dataCardOrder:        kv<string[]>('data-card-order'),
 } as const

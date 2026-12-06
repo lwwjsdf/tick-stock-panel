@@ -9,6 +9,7 @@ import { LastStockChip } from '@/components/LastStockChip'
 import { AnalysisKChart, type PriceLevel, type LevelType } from '@/components/stock-analysis/AnalysisKChart'
 import { PriceAlertDialog } from '@/components/stock-analysis/PriceAlertDialog'
 import { api } from '@/lib/api'
+import { fetchChanStructure } from '@/lib/chan'
 import { useLastStock } from '@/lib/useLastStock'
 import { QK } from '@/lib/queryKeys'
 import { toast } from '@/components/Toast'
@@ -195,6 +196,16 @@ function StockAnalysisBoard({ symbol }: { symbol: string }) {
     staleTime: 60_000,
   })
 
+  // 缠论叠加层(stockmind#86): adapter(:3021)/chan.json, 失败静默降级不阻塞图表。
+  // staleTime 300s 对应 adapter 30min 缓存窗口, 不重复触发渲染子进程。
+  const chanQ = useQuery({
+    queryKey: ['chan-structure', symbol],
+    queryFn: () => fetchChanStructure(symbol),
+    enabled: !!symbol,
+    staleTime: 300_000,
+    retry: false,
+  })
+
   if (kline.isLoading) {
     return <div className="flex items-center justify-center py-20"><Loader2 className="h-5 w-5 animate-spin text-muted" /></div>
   }
@@ -247,6 +258,8 @@ function StockAnalysisBoard({ symbol }: { symbol: string }) {
           series={levelsQ.data?.series}
           seriesDates={levelsQ.data?.dates}
           defaultLevelTypes={['sr', 'pivot', 'keltner_s']}
+          chan={chanQ.data ?? null}
+          chanError={chanQ.isError}
           scopeKey={symbol}
           height={480}
         />
