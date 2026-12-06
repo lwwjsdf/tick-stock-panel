@@ -7,6 +7,12 @@ import { paintIndicatorDrawings } from './IndicatorDrawings'
 export interface AnnotationData {
   dates: string[]
   ranges?: ChartRange[]
+  /** 价位区间矩形(缠论中枢): 时间×价格围成的半透明色块 */
+  zones?: { start: string; end: string; low: number; high: number; color?: string; label?: string }[]
+  /** 折线段(缠论笔/线段): 按 (time, value) 坐标逐段连接 */
+  segments?: { points: { time: Time; value: number }[]; color?: string; width?: number; dashed?: boolean }[]
+  /** 买卖点标记: 圆点+文字(买在下方/卖在上方), 不受 compact 缩放隐藏 */
+  markers?: { time: Time; value: number; buy: boolean; text: string; color?: string }[]
   priceLines?: (ChartPriceLine & {
     axisLabel?: boolean
     axisLabelTextColor?: string
@@ -142,6 +148,38 @@ export class ChartAnnotations implements ISeriesPrimitive<Time> {
         ctx.fillRect(x1, 0, Math.max(1, x2 - x1), height)
         if (range.label) { ctx.fillStyle = this.data.textColor ?? '#A1A1AA'; ctx.fillText(range.label, Math.max(x1 + 5, 5), 15) }
       }
+      // 价位区间矩形(缠论中枢): 时间轴×价格轴围成的半透明色块+描边
+      for (const zone of this.data.zones ?? []) {
+        if (!this.data.dates.length || zone.start > this.data.dates.at(-1)! || zone.end < this.data.dates[0]) continue
+        const x1 = coordinate(zone.start), x2 = coordinate(zone.end, true)
+        const yTop = series.priceToCoordinate(zone.high), yBottom = series.priceToCoordinate(zone.low)
+        if (x1 == null || x2 == null || x2 < x1 || yTop == null || yBottom == null) continue
+        const fill = zone.color ?? 'rgba(249,115,22,0.16)'
+        ctx.fillStyle = fill
+        ctx.fillRect(x1, yTop, Math.max(1, x2 - x1), Math.max(1, yBottom - yTop))
+        ctx.strokeStyle = fill.replace(/0\.\d+\)/, '0.55)')
+        ctx.lineWidth = 0.8
+        ctx.strokeRect(x1, yTop, Math.max(1, x2 - x1), Math.max(1, yBottom - yTop))
+        if (zone.label) {
+          ctx.fillStyle = fill.replace(/0\.\d+\)/, '0.95)')
+          ctx.fillText(zone.label, Math.max(x1 + 4, 5), Math.max(14, yTop + 11))
+        }
+      }
+      // 折线段(缠论笔/线段): 按 (time, value) 逐点连接；坐标不在图上时跳过该点
+      for (const segment of this.data.segments ?? []) {
+        if (segment.points.length < 2) continue
+        ctx.strokeStyle = segment.color ?? '#F97316'
+        ctx.lineWidth = segment.width ?? 1
+        ctx.setLineDash(segment.dashed ? [4, 4] : [])
+        ctx.beginPath()
+        let started = false
+        for (const point of segment.points) {
+          const x = ts.timeToCoordinate(point.time), y = series.priceToCoordinate(point.value)
+          if (x == null || y == null) continue
+          if (!started) { ctx.moveTo(x, y); started = true } else ctx.lineTo(x, y)
+        }
+        ctx.stroke(); ctx.setLineDash([])
+      }
       const pendingLabels: { text: string; end: number; y: number; color: string; priority: number }[] = []
       for (const line of this.data.priceLines ?? []) {
         if (this.data.dates.length && ((line.start && line.start > this.data.dates.at(-1)!) || (line.end && line.end < this.data.dates[0]))) continue
@@ -194,6 +232,21 @@ export class ChartAnnotations implements ISeriesPrimitive<Time> {
         ctx.fillStyle = label.color ?? this.data.textColor ?? '#A1A1AA'
         ctx.fillText(label.text, x - textWidth / 2, Math.max(28, y - 4))
         labelRight = x + textWidth / 2
+      }
+      // 买卖点标记(缠论BSP): 圆点+文字, 买在点下方/卖在点上方; 不受 compact 隐藏
+      let bspRight = -Infinity
+      for (const marker of this.data.markers ?? []) {
+        const x = ts.timeToCoordinate(marker.time), y = series.priceToCoordinate(marker.value)
+        if (x == null || y == null || x < 0 || x > width) continue
+        const color = marker.color ?? (marker.buy ? '#C74040' : '#2D9B65')
+        ctx.fillStyle = color
+        ctx.beginPath(); ctx.arc(x, y, 2.5, 0, Math.PI * 2); ctx.fill()
+        const textWidth = ctx.measureText(marker.text).width
+        const left = Math.max(4, Math.min(width - 4, x - textWidth / 2))
+        const textY = marker.buy ? Math.min(height - 2, y + 12) : Math.max(10, y - 6)
+        if (left < bspRight + 4) continue
+        ctx.fillText(marker.text, left, textY)
+        bspRight = left + textWidth
       }
       if (this.data.drawings?.length) {
         paintIndicatorDrawings(ctx, chart, series, this.data.drawings.filter(drawing => drawing.kind !== 'band'), width, height, headerBottom)

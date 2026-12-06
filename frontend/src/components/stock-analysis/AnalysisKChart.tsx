@@ -3,6 +3,8 @@ import { useChartTheme } from '@/lib/theme'
 import { plotPaneHeights } from '@/lib/chart-layout'
 import { FinancialPlot } from '@/components/charts/FinancialPlot'
 import type { KlineRow, LevelSeries } from '@/lib/api'
+import { storage } from '@/lib/storage'
+import { DEFAULT_CHAN_ENABLED, type ChanEnabled, type ChanStructure } from '@/lib/chan'
 import {
   ANALYSIS_LABEL_BAND_PX,
   LEVEL_GROUPS,
@@ -50,11 +52,23 @@ interface Props {
   ranges?: ChartRange[]
   /** 预留:点击某根 K 线 */
   onDateClick?: (date: string) => void
+  /** 缠论叠加层(stockmind#86): adapter /chan.json 结构; null=服务无数据 */
+  chan?: ChanStructure | null
+  /** 缠论服务不可达(降级:图表正常渲染,开关组提示) */
+  chanError?: boolean
   /** 切换标的时重置视口/悬浮状态(通常传 symbol) */
   scopeKey?: string
   height?: number
   className?: string
 }
+
+/** 缠论四路开关定义: key=开关, label=按钮文案, color=图元主色 */
+const CHAN_GROUPS: { key: keyof ChanEnabled; label: string; color: string }[] = [
+  { key: 'bi',  label: '笔',     color: '#C74040' },
+  { key: 'seg', label: '线段',   color: '#F97316' },
+  { key: 'zs',  label: '中枢',   color: '#F97316' },
+  { key: 'bsp', label: '买卖点', color: '#2D9B65' },
+]
 
 /** 默认显示最近 6 个月 ≈ 120 个交易日 */
 const VISIBLE_BARS = 120
@@ -68,6 +82,8 @@ export function AnalysisKChart({
   markers,
   ranges,
   onDateClick,
+  chan,
+  chanError = false,
   scopeKey,
   height = 460,
   className,
@@ -77,10 +93,13 @@ export function AnalysisKChart({
   const [pivotRank, setPivotRank] = useState<1 | 2 | 3>(1)
   /** 双向联动高亮: mouse 悬浮价位/面板行。值为 levelKey 或曲线组 key, null=无高亮 */
   const [hoveredKey, setHoveredKey] = useState<string | null>(null)
+  /** 缠论叠加层四路开关: 默认全开, 持久化到 localStorage */
+  const [chanEnabled, setChanEnabled] = useState<ChanEnabled>(() => storage.chanOverlay.get(DEFAULT_CHAN_ENABLED))
 
+  const chanInput = chan ? { data: chan, enabled: chanEnabled } : null
   const model = useMemo(() => buildAnalysisChartModel({
-    rows, levels, series, seriesDates, activeTypes, pivotRank, hoveredKey, markers, ranges,
-  }), [rows, levels, series, seriesDates, activeTypes, pivotRank, hoveredKey, markers, ranges])
+    rows, levels, series, seriesDates, activeTypes, pivotRank, hoveredKey, markers, ranges, chan: chanInput,
+  }), [rows, levels, series, seriesDates, activeTypes, pivotRank, hoveredKey, markers, ranges, chan, chanEnabled])
 
   const paneHeights = useMemo(() => plotPaneHeights(height, 1), [height])
   const scope = `${scopeKey ?? ''}:${model.rows[0]?.date ?? ''}:${model.rows.length}`
@@ -98,6 +117,14 @@ export function AnalysisKChart({
       const next = new Set(previous)
       if (next.has(type)) next.delete(type)
       else next.add(type)
+      return next
+    })
+  }
+
+  const toggleChan = (key: keyof ChanEnabled) => {
+    setChanEnabled(previous => {
+      const next = { ...previous, [key]: !previous[key] }
+      storage.chanOverlay.set(next)
       return next
     })
   }
@@ -155,6 +182,40 @@ export function AnalysisKChart({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* 缠论叠加层开关组(stockmind#86): 服务不可达时仅提示,图表照常渲染 */}
+      {(chan || chanError) && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-2">
+          <span className="text-[10px] text-muted mr-1">缠论</span>
+          {chanError && (
+            <span className="inline-flex items-center gap-1 h-6 px-2 rounded-md text-[10px] font-medium border border-orange-400/40 bg-orange-400/10 text-orange-300">
+              服务不可达 · 图元已隐藏
+            </span>
+          )}
+          {chan && CHAN_GROUPS.map(group => {
+            const active = chanEnabled[group.key]
+            const count = group.key === 'bi' ? chan.counts.bi : group.key === 'seg' ? chan.counts.seg : group.key === 'zs' ? chan.counts.zs : chan.counts.bsp
+            return (
+              <button
+                key={group.key}
+                onClick={() => toggleChan(group.key)}
+                disabled={count === 0}
+                title={`${group.label} (${count} 个)`}
+                className={`inline-flex items-center gap-1 h-6 px-2 rounded-md text-[10px] font-medium border transition-all disabled:opacity-30 disabled:cursor-not-allowed ${
+                  active
+                    ? 'text-foreground'
+                    : 'text-muted bg-base/40 border-border/30 hover:border-border/60'
+                }`}
+                style={active ? { borderColor: group.color + '66', backgroundColor: group.color + '1a' } : undefined}
+              >
+                <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: active ? group.color : '#52525B' }} />
+                {group.label}
+                <span className="opacity-50">{count}</span>
+              </button>
+            )
+          })}
         </div>
       )}
 

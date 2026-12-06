@@ -3,6 +3,7 @@ import type { KlineRow, LevelSeries } from '@/lib/api'
 import type { OHLC } from '@/lib/chart-types'
 import type { PlotSeries } from '@/lib/lightweight-model'
 import { validDailyRows } from '@/lib/lightweight-model'
+import type { ChanEnabled, ChanStructure } from '@/lib/chan'
 
 /**
  * 个股分析「关键价位」图表的纯数据模型。
@@ -99,6 +100,119 @@ export interface AnalysisChartInput {
   precision?: number
   markers?: ChartMarker[]
   ranges?: ChartRange[]
+  /** 缠论叠加层(stockmind#86): adapter /chan.json 结构 + 四路开关 */
+  chan?: { data: ChanStructure; enabled: ChanEnabled } | null
+}
+
+/** 红涨绿跌(与蜡烛同色系): 上笔/上段红, 下笔/下段绿 */
+const CHAN_UP = '#C74040'
+const CHAN_DOWN = '#2D9B65'
+const CHAN_ZS_FILL = 'rgba(249,115,22,0.16)'
+const CHAN_WARN = '#F97316'
+
+/** 缠论结构 → 绘图图元(笔/线段折线、中枢矩形、BSP标记) + 口径偏差检测。
+ *
+ * 价格空间换算: chan 在 stockmind PG 前复权价上计算,本图蜡烛可能是原始价——
+ * 逐日 ratio = 本图蜡烛收盘 / chan QFQ收盘,把所有坐标换算到本图价格空间。
+ * 锚定图上数据本身,与两侧复权因子谁对谁错无关(002396 实测 PG 因子 2026-09 前缺事件)。 */
+export function buildChanOverlay(
+  chan: ChanStructure,
+  enabled: ChanEnabled,
+  rows: OHLC[],
+  dateIndex: Map<string, number>,
+): Pick<AnnotationData, 'zones' | 'segments' | 'markers' | 'readouts'> {
+  const zones: NonNullable<AnnotationData['zones']> = []
+  const segments: NonNullable<AnnotationData['segments']> = []
+  const markers: NonNullable<AnnotationData['markers']> = []
+  const readouts: NonNullable<AnnotationData['readouts']> = []
+
+  // 防御: 旧缓存可能缺 bars 字段（bars 加入前生成的 structure 缓存），
+  // 缺 bars 时不做换算直接用原值并降级提示，绝不允许渲染抛错（#86 旧缓存崩溃事故）
+  const qfqClose = new Map((chan.bars ?? []).map(bar => [bar.time, bar.close]))
+  const toChart = (time: string, val: number): number => {
+    const index = dateIndex.get(time)
+    if (index == null) return val
+    const qc = qfqClose.get(time)
+    const cc = rows[index].close
+    return qc && cc > 0 ? val * (cc / qc) : val
+  }
+
+  if (enabled.bi) {
+    for (const bi of chan.bi) {
+      segments.push({
+        points: [{ time: bi.begin.time, value: toChart(bi.begin.time, bi.begin.val) },
+                 { time: bi.end.time, value: toChart(bi.end.time, bi.end.val) }],
+        color: bi.dir === 'up' ? CHAN_UP : CHAN_DOWN,
+        width: 1,
+        dashed: !bi.sure,
+      })
+    }
+  }
+  if (enabled.seg) {
+    for (const seg of chan.seg) {
+      segments.push({
+        points: [{ time: seg.start.time, value: toChart(seg.start.time, seg.start.val) },
+                 { time: seg.end.time, value: toChart(seg.end.time, seg.end.val) }],
+        color: seg.dir === 'up' ? CHAN_UP : CHAN_DOWN,
+        width: 2.5,
+        dashed: !seg.sure,
+      })
+    }
+  }
+  if (enabled.zs) {
+    for (const zs of chan.zs) {
+      // 中枢上下界按区间末日 ratio 换算:右边缘与图对齐;跨除权日的左边缘为近似值
+      const low = toChart(zs.end_time, zs.low)
+      const high = toChart(zs.end_time, zs.high)
+      zones.push({
+        start: zs.begin_time, end: zs.end_time, low, high,
+        color: CHAN_ZS_FILL, label: `中枢 ${low.toFixed(2)}–${high.toFixed(2)}`,
+      })
+    }
+  }
+  if (enabled.bsp) {
+    for (const bsp of chan.bsp) {
+      const type = bsp.types.join(',') || '?'
+      markers.push({
+        time: bsp.time, value: toChart(bsp.time, bsp.price), buy: bsp.is_buy,
+        text: `${type}${bsp.is_buy ? '买' : '卖'}`,
+        color: bsp.is_buy ? CHAN_UP : CHAN_DOWN,
+      })
+    }
+  }
+
+  // 口径错配检测(老李硬规则): 换算后坐标应落在同日期蜡烛 [low, high] 区间内;
+  // 区间外偏差 >5% 才报错。窗口对齐: 缠论窗口(2025-09-04起)短于K线窗口属正常,
+  // 只校验落在蜡烛区间内的点。
+  let mismatched = 0, checked = 0
+  const check = (time: string, val: number) => {
+    const index = dateIndex.get(time)
+    if (index == null) return
+    const candle = rows[index]
+    if (!candle.low || !candle.high || candle.low <= 0) return
+    checked += 1
+    const v = toChart(time, val)
+    const nearest = v < candle.low ? candle.low : v > candle.high ? candle.high : v
+    if (Math.abs(v - nearest) / nearest > 0.05) mismatched += 1
+  }
+  if (enabled.bi) for (const bi of chan.bi) { check(bi.begin.time, bi.begin.val); check(bi.end.time, bi.end.val) }
+  if (enabled.bsp) for (const bsp of chan.bsp) check(bsp.time, bsp.price)
+
+  const gen = chan.generated_at ? chan.generated_at.slice(5, 16).replace('T', ' ') : ''
+  readouts.push({
+    text: `缠论 QFQ结构·本图价格坐标 ${chan.window_begin}起 · ${gen}`,
+    color: '#71717A',
+  })
+  if (checked > 0 && mismatched > 0) {
+    readouts.push({ text: `⚠ 坐标与K线偏差>5% ×${mismatched}（数据口径异常）`, color: CHAN_WARN })
+  }
+
+  return {
+    ...(zones.length ? { zones } : {}),
+    ...(segments.length ? { segments } : {}),
+    ...(markers.length ? { markers } : {}),
+    readouts,
+  }
 }
 
 export interface AnalysisChartModel {
@@ -294,6 +408,7 @@ export function buildAnalysisChartModel(input: AnalysisChartInput): AnalysisChar
     priceLines: lines,
     ...(labels.length > 0 ? { labels } : {}),
     ...(input.ranges?.length ? { ranges: input.ranges.map(range => ({ ...range })) } : {}),
+    ...(input.chan?.data ? buildChanOverlay(input.chan.data, input.chan.enabled, rows, dateIndex) : {}),
   }
 
   const hoverKeys = new Set<string>()
