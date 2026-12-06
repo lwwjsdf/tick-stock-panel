@@ -126,7 +126,9 @@ export function buildChanOverlay(
   const markers: NonNullable<AnnotationData['markers']> = []
   const readouts: NonNullable<AnnotationData['readouts']> = []
 
-  const qfqClose = new Map(chan.bars.map(bar => [bar.time, bar.close]))
+  // 防御: 旧缓存可能缺 bars 字段（bars 加入前生成的 structure 缓存），
+  // 缺 bars 时不做换算直接用原值并降级提示，绝不允许渲染抛错（#86 旧缓存崩溃事故）
+  const qfqClose = new Map((chan.bars ?? []).map(bar => [bar.time, bar.close]))
   const toChart = (time: string, val: number): number => {
     const index = dateIndex.get(time)
     if (index == null) return val
